@@ -77,3 +77,24 @@ input[type=month], input[type=time] { width: 100%; padding: 10px 12px; border: 1
 .check input { width: 18px; height: 18px; }
 .sechead { display: flex; justify-content: space-between; align-items: center; margin: 18px 2px 8px; }
 .sechead .group { margin: 0; }
+
+/* 禁休日、註記、公假 */
+table.mx td.blk:not(.lv) { background: repeating-linear-gradient(135deg, #fbe6e6 0 4px, #fff 4px 8px); }
+table.mx td.lv.blk { box-shadow: inset 0 0 0 2px var(--bad); }
+table.mx th.hasnote { text-decoration: underline; text-decoration-color: var(--bad); text-underline-offset: 3px; color: var(--ink); font-weight: 600; cursor: help; }
+table.mx td.lv.t-公 { background: #cfe6d6; color: #2d5a3c; }
+table.mx tr.me td.lv.t-公 { background: #3f7d57; color: #fff; }
+.legend i.blkbox { background: repeating-linear-gradient(135deg, #f3b9b9 0 3px, #fff 3px 6px); }
+.notes { display: flex; flex-wrap: wrap; gap: 6px 14px; background: var(--card); border-radius: var(--r); padding: 8px 12px; margin-bottom: 10px; font-size: 14px; }
+.nt-item b { color: var(--main-d); font-weight: 600; }
+.nt-item.blk b { color: var(--bad); }
+.nt-item.blk { color: var(--bad); }
+.cal .day.blk { background: repeating-linear-gradient(135deg, #fbe6e6 0 4px, #fff 4px 8px); }
+.cal .day .bk { color: var(--bad); font-size: 10px; font-weight: 600; }
+.cal .day .dnote { font-size: 10px; color: var(--bad); line-height: 1.2; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.cal .day .mine.t-公 { background: #3f7d57; }
+.pick .choice.wide { grid-column: 1 / -1; }
+.chip.blk { background: var(--bad-l); color: var(--bad); }
+.chip.blk button { color: var(--bad); }
+.chip.nt { background: var(--soft); color: var(--main-d); }
+.chip.nt button { color: var(--main-d); }

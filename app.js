@@ -27,7 +27,14 @@
   var $mbody = document.getElementById('modalBody');
 
   var WK = ['日', '一', '二', '三', '四', '五', '六'];
-  var LABEL = { '全': '整天', '上': 'AM', '下': 'PM', '特': '特休' };
+  var LABEL = { '全': '整天', '上': 'AM', '下': 'PM', '特': '特休', '公': '公假' };
+  var ORDER = ['全', '上', '下', '特', '公'];
+  // 與後端相同：am、pm 表示不上班；days 算進基準；sp 特休；of 公假
+  var TY = {
+    '全': { am: 1, pm: 1, days: 1, sp: 0, of: 0 }, '上': { am: 1, pm: 0, days: 0.5, sp: 0, of: 0 },
+    '下': { am: 0, pm: 1, days: 0.5, sp: 0, of: 0 }, '特': { am: 1, pm: 1, days: 0, sp: 1, of: 0 },
+    '公': { am: 1, pm: 1, days: 0, sp: 0, of: 1 }
+  };
 
   // ===== 共用 =====
   function parseJSON(s) { try { return s ? JSON.parse(s) : null; } catch (e) { return null; } }
@@ -71,6 +78,13 @@
   }
 
   function setData(d) { S.data = d; store.set(K_DATA, JSON.stringify(d)); }
+  // 後端回傳的 bootstrap 可能附帶月份表，拆開存
+  function takeData(d) {
+    if (d.month) { S.month = d.month; S.ym = d.month.ym; }
+    var c = Object.assign({}, d); delete c.month; delete c.result;
+    setData(c);
+  }
+  function view() { return { ym: S.ym, major: S.major }; }
   function q(id) { return document.getElementById(id); }
   function all(sel, root) { return Array.prototype.slice.call((root || $app).querySelectorAll(sel)); }
   function openModal(html) { $mbody.innerHTML = html; $modal.className = 'modal'; $mbody.scrollTop = 0; }
@@ -130,11 +144,11 @@
       api('login', { name: q('vn').value, phone: q('vp').value }, false, '確認中…').then(function (r) {
         S.token = r.token;
         store.set(K_TOKEN, r.token);
-        setData(r.data);
         S.tab = 'grid';
-        toast('驗證完成，歡迎 ' + r.data.user.name);
+        takeData(r.data);
         pickMonth();
-        loadMonth();
+        render();
+        toast('驗證完成，歡迎 ' + r.data.user.name);
       }, function () {});
     };
   }
@@ -162,11 +176,13 @@
     }, function () { if (!quiet) { S.month = null; render(); } });
   }
 
+  // 開頁、切回畫面：一次拿設定＋月份表
   function refresh() {
-    if (!S.token) return;
-    api('bootstrap', null, true).then(function (d) {
-      setData(d); pickMonth();
-      if ($modal.classList.contains('hidden')) loadMonth(true);
+    if (!S.token || S.pending) return;
+    api('bootstrap', view(), true).then(function (d) {
+      if (S.pending) return;
+      takeData(d); pickMonth();
+      if ($modal.classList.contains('hidden')) render();
     }, function () {});
   }
 
@@ -251,7 +267,8 @@
     html += viewMode() === 'cal' ? calendar(m) : matrix(m);
     html += '<div class="legend">' +
       '<span><i style="background:#eef3f6"></i>週六日</span><span><i style="background:#fbf1df"></i>國定假日</span>' +
-      '<span>全 整天、上 AM、下 PM、特 特休</span>' +
+      '<span><i class="blkbox"></i>禁休日</span><span>日期有底線：當天有註記（滑鼠移上去看）</span>' +
+      '<span>全 整天、上 AM、下 PM、特 特休、公 公假</span>' +
       '<span>剩餘上班人數：<i class="r2"></i>2 人 <i class="r1"></i>1 人 <i class="r0"></i>0 人</span>' +
       '<span>「1/2」表示 AM 剩 1、PM 剩 2；「–」表示假日不需留人</span></div>';
     return html;
@@ -264,11 +281,21 @@
     var s = m.summary[m.meId];
     if (s) {
       html += '<div class="tile' + (s.days > m.base ? ' over' : '') + '"><div class="tl">我已預</div><div class="tv">' + num(s.days) + ' 天</div>' +
-        '<div class="ts">特休 ' + num(s.special) + ' 天' + (s.days > m.base ? '　已超過基準' : '') + '</div></div>';
+        '<div class="ts">特休 ' + num(s.special) + '、公假 ' + num(s.official) + ' 天另計' + (s.days > m.base ? '　已超過基準' : '') + '</div></div>';
     }
     html += '<div class="tile"><div class="tl">截止時間</div><div class="tv">' + esc(md(m.deadline.slice(0, 10))) + '</div>' +
       '<div class="ts">' + esc(m.deadline.slice(11)) + (m.locked ? '　已截止' : ' 後不能改') + '</div></div>';
-    return html + '</div>';
+    html += '</div>';
+    var marks = m.days.filter(function (d) { return d.note; }).map(function (d) {
+      return '<span class="nt-item"><b>' + esc(md(d.date)) + '</b> ' + esc(d.note) + '</span>';
+    });
+    var blks = m.days.filter(function (d) { return m.groups.some(function (g) { return g.blocked[d.date]; }); }).map(function (d) {
+      var gs = m.groups.filter(function (g) { return g.blocked[d.date]; });
+      var who = gs.length === m.groups.length ? '' : '（' + gs.map(function (g) { return g.minor; }).join('、') + '）';
+      return '<span class="nt-item blk"><b>' + esc(md(d.date)) + '</b> 禁休' + esc(who) + '</span>';
+    });
+    if (marks.length || blks.length) html += '<div class="notes">' + blks.concat(marks).join('') + '</div>';
+    return html;
   }
 
   function canEditRow(m, uid) { return isAdmin() || (m.canEdit && uid === m.meId); }
@@ -276,7 +303,9 @@
   function matrix(m) {
     var days = m.days;
     var html = '<div class="mxwrap"><table class="mx"><thead><tr><th class="nm">' + Number(m.ym.slice(5, 7)) + ' 月</th>';
-    days.forEach(function (d) { html += '<th class="' + dayCls(d) + '">' + d.d + '</th>'; });
+    days.forEach(function (d) {
+      html += '<th class="' + dayCls(d) + (d.note ? ' hasnote' : '') + '"' + (d.note ? ' title="' + esc(d.note) + '"' : '') + '>' + d.d + '</th>';
+    });
     html += '<th class="sum">已預</th></tr><tr><th class="nm wd"></th>';
     days.forEach(function (d) { html += '<th class="wd ' + dayCls(d) + '">' + WK[d.wd] + '</th>'; });
     html += '<th class="sum wd"></th></tr></thead><tbody>';
@@ -289,12 +318,15 @@
       g.members.forEach(function (id) {
         var p = byId[id], lv = m.leaves[id] || {}, s = m.summary[id], edit = canEditRow(m, id);
         html += '<tr class="' + (id === m.meId ? 'me' : '') + '"><td class="nm">' + esc(p.name) + '</td>';
+        var rs = m.reasons[id] || {};
         days.forEach(function (d) {
-          var t = lv[d.date];
-          html += '<td class="c ' + (t ? 'lv t-' + t : dayCls(d)) + (edit ? ' edit' : '') + '"' +
-            (edit ? ' data-u="' + id + '" data-d="' + d.date + '"' : '') + '>' + (t || '') + '</td>';
+          var t = lv[d.date], blk = g.blocked[d.date];
+          var tip = t === '公' && rs[d.date] ? '公假：' + rs[d.date] : (blk ? '禁休日' : '');
+          html += '<td class="c ' + (t ? 'lv t-' + t : dayCls(d)) + (blk ? ' blk' : '') + (edit ? ' edit' : '') + '"' +
+            (tip ? ' title="' + esc(tip) + '"' : '') + ' data-u="' + id + '" data-d="' + d.date + '">' + (t || '') + '</td>';
         });
-        html += '<td class="sum' + (s.days > m.base ? ' over' : '') + '"><b>' + num(s.days) + '</b>' + (s.special ? '＋特' + num(s.special) : '') + '</td></tr>';
+        html += '<td class="sum' + (s.days > m.base ? ' over' : '') + '"><b>' + num(s.days) + '</b>' +
+          (s.special ? '＋特' + num(s.special) : '') + (s.official ? '＋公' + num(s.official) : '') + '</td></tr>';
       });
       html += '<tr class="rm"><td class="nm">剩餘上班</td>';
       days.forEach(function (d) {
@@ -322,8 +354,10 @@
     for (var i = 0; i < m.days[0].wd; i++) html += '<div class="day blank"></div>';
     m.days.forEach(function (d) {
       var t = lv[d.date], r = g.remain[d.date];
-      html += '<div class="day ' + dayCls(d) + (m.canEdit ? ' edit' : '') + '" data-u="' + m.meId + '" data-d="' + d.date + '">' +
-        '<span class="dn">' + d.d + '</span>' +
+      var blk = g.blocked[d.date];
+      html += '<div class="day ' + dayCls(d) + (blk ? ' blk' : '') + (m.canEdit ? ' edit' : '') + '" data-u="' + m.meId + '" data-d="' + d.date + '">' +
+        '<span class="dn">' + d.d + (blk ? ' <span class="bk">禁休</span>' : '') + '</span>' +
+        (d.note ? '<span class="dnote">' + esc(d.note) + '</span>' : '') +
         (t ? '<span class="mine t-' + t + '">' + LABEL[t] + '</span>' : '') +
         '<span class="rem ' + remClass(r) + '" title="' + remTitle(r) + '">' + (r.skip ? '' : '剩 ' + remText(r)) + '</span></div>';
     });
@@ -345,33 +379,111 @@
     });
   }
 
+  function personName(m, id) { var p = m.people.filter(function (x) { return x.id === id; })[0]; return p ? p.name : ''; }
+  function groupOf(m, uid) { return m.groups.filter(function (x) { return x.members.indexOf(uid) >= 0; })[0]; }
+  function dayOf(m, date) { return m.days.filter(function (d) { return d.date === date; })[0]; }
+
+  // 跟後端一樣先檢查，擋得住的就不用等伺服器
+  function precheck(m, uid, date, type, before) {
+    if (!canEditRow(m, uid)) return m.locked ? '已過截止時間，要修改請洽管理者' : '這個月份還不能預假';
+    if (!type) return '';
+    var g = groupOf(m, uid), d = dayOf(m, date);
+    if (g.blocked[date] && !isAdmin()) return '這天是禁休日，不能預假';
+    if (g.holidayFree && d.off) return '';
+    var b = before ? TY[before] : { am: 0, pm: 0 };
+    var addAm = TY[type].am && !b.am, addPm = TY[type].pm && !b.pm;
+    if (!addAm && !addPm) return '';
+    var am = 0, pm = 0;
+    g.members.forEach(function (id) {
+      if (id === uid) return;
+      var t = TY[(m.leaves[id] || {})[date]];
+      if (!t || !t.am) am++;
+      if (!t || !t.pm) pm++;
+    });
+    if ((addAm && am < 1) || (addPm && pm < 1)) {
+      return uid === m.meId ? '當天只剩你一人上班，請先和同事協調' : '當天' + g.minor + '只剩' + personName(m, uid) + '一人上班，請先協調';
+    }
+    return '';
+  }
+
+  // 畫面先改，背景再存
+  function applyLocal(m, uid, date, type, reason) {
+    var lv = m.leaves[uid] = m.leaves[uid] || {};
+    var rs = m.reasons[uid] = m.reasons[uid] || {};
+    if (type) lv[date] = type; else delete lv[date];
+    if (reason) rs[date] = reason; else delete rs[date];
+    var s = { days: 0, special: 0, official: 0 };
+    Object.keys(lv).forEach(function (d) { var t = TY[lv[d]]; s.days += t.days; s.special += t.sp; s.official += t.of; });
+    m.summary[uid] = s;
+    var g = groupOf(m, uid), am = 0, pm = 0;
+    g.members.forEach(function (id) {
+      var t = TY[(m.leaves[id] || {})[date]];
+      if (!t || !t.am) am++;
+      if (!t || !t.pm) pm++;
+    });
+    g.remain[date].am = am; g.remain[date].pm = pm;
+  }
+
+  S.pending = 0;
+  S.chain = Promise.resolve();
+  function saveLeave(uid, date, type, reason) {
+    var m = S.month;
+    var before = (m.leaves[uid] || {})[date] || '';
+    var msg = precheck(m, uid, date, type, before);
+    if (msg) { toast(msg, true); return false; }
+    applyLocal(m, uid, date, type, reason);
+    closeModal(); render();
+    toast(type ? mdw(date) + ' ' + LABEL[type] : mdw(date) + ' 已取消');
+    S.pending++;
+    var ym = m.ym;
+    S.chain = S.chain.then(function () {
+      return api('setLeave', { userId: uid, date: date, type: type, reason: reason || '', major: S.major }, true).then(function (res) {
+        S.pending--;
+        if (!S.pending && S.ym === ym) { S.month = res; if ($modal.classList.contains('hidden')) render(); }
+      }, function (err) {
+        S.pending--;
+        toast((err && err.error) || '儲存失敗', true);
+        if (S.ym === ym) loadMonth(true);   // 跟伺服器重新對齊
+      });
+    });
+    return true;
+  }
+
   function openPick(uid, date) {
     var m = S.month;
-    var p = m.people.filter(function (x) { return x.id === uid; })[0];
-    var g = m.groups.filter(function (x) { return x.members.indexOf(uid) >= 0; })[0];
+    var g = groupOf(m, uid), d = dayOf(m, date);
     var cur = (m.leaves[uid] || {})[date] || '';
+    var curReason = (m.reasons[uid] || {})[date] || '';
     var edit = canEditRow(m, uid);
     var r = g.remain[date];
-    var html = '<h2>' + esc(mdw(date)) + '　' + esc(p.name) + '</h2>';
+    var blk = !!g.blocked[date];
+    var html = '<h2>' + esc(mdw(date)) + '　' + esc(personName(m, uid)) + '</h2>';
     html += '<div class="muted small">' + esc(g.minor) + '：' + remTitle(r) + '</div>';
-    if (edit) {
-      html += '<div class="pick">' + ['全', '上', '下', '特'].map(function (t) {
-        return '<button class="choice' + (cur === t ? ' on' : '') + '" data-t="' + t + '">' + LABEL[t] + '</button>';
+    if (d.note) html += '<div class="note">' + esc(d.note) + '</div>';
+    if (blk) html += '<div class="alertbox bad">這天是禁休日' + (isAdmin() ? '，你可以特准代預，紀錄會註明。' : '，不能預假。') + '</div>';
+    if (edit && !(blk && !isAdmin())) {
+      html += '<div class="pick">' + ORDER.map(function (t) {
+        return '<button class="choice' + (cur === t ? ' on' : '') + (t === '公' ? ' wide' : '') + '" data-t="' + t + '">' + LABEL[t] +
+          (t === '公' ? '<small>要填原因，不算進可休基準</small>' : '') + '</button>';
       }).join('') + '</div>';
-      if (cur) html += '<div class="foot"><button class="btn danger" data-t="">取消這天的預假</button></div>';
-    } else if (!m.canEdit) {
+      html += '<div id="rsBox" class="' + (cur === '公' ? '' : 'hidden') + '"><label>公假原因</label>' +
+        '<div class="row2"><input type="text" id="rsIn" maxlength="50" placeholder="長照研習" value="' + esc(curReason) + '">' +
+        '<button class="btn primary" id="rsOk" style="flex:0 0 auto">確定</button></div></div>';
+    } else if (!m.canEdit && !isAdmin()) {
       html += '<div class="alertbox">' + (m.locked ? '已過截止時間，只能查看。' : '這個月份還不能預假。') + '</div>';
     }
+    if (edit && cur) html += '<div class="foot"><button class="btn danger" data-t="">取消這天的預假</button></div>';
     // 當天同大分類誰休
     var offs = [];
     m.groups.forEach(function (gg) {
       gg.members.forEach(function (id) {
         var t = (m.leaves[id] || {})[date];
-        if (t) offs.push({ name: m.people.filter(function (x) { return x.id === id; })[0].name, minor: gg.minor, t: t });
+        if (t) offs.push({ name: personName(m, id), minor: gg.minor, t: t, r: (m.reasons[id] || {})[date] || '' });
       });
     });
     html += '<div class="sec">當天預假</div><div class="offlist">' + (offs.length ? offs.map(function (o) {
-      return '<div class="r"><span>' + esc(o.name) + ' <span class="muted small">' + esc(o.minor) + '</span></span><span>' + LABEL[o.t] + '</span></div>';
+      return '<div class="r"><span>' + esc(o.name) + ' <span class="muted small">' + esc(o.minor) + '</span></span><span>' + LABEL[o.t] +
+        (o.r ? '<span class="muted small">（' + esc(o.r) + '）</span>' : '') + '</span></div>';
     }).join('') : '<div class="muted">沒有人預假</div>') + '</div>';
     html += '<div class="foot"><button class="btn" id="cx">關閉</button></div>';
     openModal(html);
@@ -379,13 +491,24 @@
     all('[data-t]', $mbody).forEach(function (b) {
       b.onclick = function () {
         var t = b.getAttribute('data-t');
+        if (t === '公') {
+          all('.pick .choice', $mbody).forEach(function (x) { x.classList.toggle('on', x === b); });
+          q('rsBox').className = ''; q('rsIn').focus(); return;
+        }
         if (t === cur) { closeModal(); return; }
-        api('setLeave', { userId: uid, date: date, type: t, major: S.major }, false, '儲存中…').then(function (res) {
-          S.month = res; closeModal(); render();
-          toast(t ? mdw(date) + ' ' + LABEL[t] : mdw(date) + ' 已取消');
-        }, function () {});
+        saveLeave(uid, date, t, '');
       };
     });
+    if (q('rsOk')) {
+      var go = function () {
+        var v = q('rsIn').value.trim();
+        if (!v) { toast('請填公假原因', true); q('rsIn').focus(); return; }
+        if (cur === '公' && v === curReason) { closeModal(); return; }
+        saveLeave(uid, date, '公', v);
+      };
+      q('rsOk').onclick = go;
+      q('rsIn').onkeydown = function (e) { if (e.key === 'Enter') { e.preventDefault(); go(); } };
+    }
   }
 
   // ===== 月份設定（管理者） =====
@@ -397,7 +520,9 @@
       html += '<div class="card" data-month="' + m.ym + '" style="cursor:pointer"><h3>' + ymText(m.ym) +
         ' <span class="tag s-' + monthState(m) + '">' + monthState(m) + '</span></h3>' +
         '<div class="meta">可休基準 ' + m.base + ' 天（週六日 ' + m.weekendCount + '＋國定假日 ' + m.holidayCount + '）　截止 ' + esc(m.deadline) + '</div>' +
-        (m.holidays.length ? '<div class="meta">國定假日：' + m.holidays.map(mdw).join('、') + '</div>' : '') + '</div>';
+        (m.holidays.length ? '<div class="meta">國定假日：' + m.holidays.map(mdw).join('、') + '</div>' : '') +
+        (Object.keys(m.blocked || {}).length ? '<div class="meta">禁休日：' + Object.keys(m.blocked).sort().map(mdw).join('、') + '</div>' : '') +
+        (Object.keys(m.notes || {}).length ? '<div class="meta">註記：' + Object.keys(m.notes).sort().map(function (d) { return md(d) + ' ' + esc(m.notes[d]); }).join('、') + '</div>' : '') + '</div>';
     });
     return html;
   }
@@ -427,6 +552,18 @@
     var hol = m ? m.holidays.slice() : [];
     var status = m ? m.status : '準備中';
     var dl = m ? m.deadline : '';
+    var blocked = m ? JSON.parse(JSON.stringify(m.blocked || {})) : {};
+    var notes = m ? Object.assign({}, m.notes || {}) : {};
+    var bCats = ['*'];
+    function catLabel(ids) {
+      if (ids.indexOf('*') >= 0) return '全部';
+      return ids.map(function (id) { var c = S.data.cats.filter(function (x) { return x.id === id; })[0]; return c ? c.minor : '?'; }).join('、');
+    }
+    function inMonth(v) {
+      if (!v) { toast('請先選日期', true); return false; }
+      if (v.slice(0, 7) !== ym) { toast('日期不在 ' + ymText(ym), true); return false; }
+      return true;
+    }
     function draw() {
       var c = calc(ym, hol);
       var html = '<h2>' + (isNew ? '新增月份' : ymText(ym)) + '</h2>';
@@ -441,15 +578,57 @@
         '<div class="row2"><input type="date" id="mHd" min="' + ym + '-01" max="' + ym + '-31"><button class="btn" id="mHa" style="flex:0 0 auto">加入</button></div>' +
         '<div class="chips">' + hol.map(function (h) { return '<span class="chip">' + mdw(h) + '<button data-rm="' + h + '" aria-label="移除">×</button></span>'; }).join('') + '</div>';
       html += '<div class="sumbox" style="background:var(--soft);border-radius:10px;padding:10px 12px;margin-top:14px">可休基準 <b>' + c.base + ' 天</b>（週六日 ' + c.wk + '＋國定假日 ' + c.hol + '）</div>';
+      html += '<div class="sec">禁休日</div><p class="hint">人員當天不能預假；你仍可以特准代預。</p>' +
+        '<div class="row2"><input type="date" id="mBd" min="' + ym + '-01" max="' + ym + '-31"><button class="btn" id="mBa" style="flex:0 0 auto">加入</button></div>' +
+        '<div class="choices" style="margin-top:8px">' + [{ id: '*', minor: '全部' }].concat(S.data.cats).map(function (x) {
+          return '<button class="choice' + (bCats.indexOf(x.id) >= 0 ? ' on' : '') + '" data-bc="' + x.id + '">' + esc(x.minor) + '</button>';
+        }).join('') + '</div>' +
+        '<div class="chips">' + Object.keys(blocked).sort().map(function (d) {
+          return '<span class="chip blk">' + mdw(d) + ' ' + esc(catLabel(blocked[d])) + '<button data-rb="' + d + '" aria-label="移除">×</button></span>';
+        }).join('') + '</div>';
+      html += '<div class="sec">每日註記</div><p class="hint">寫在日期上，大家都看得到（例如評鑑、員工旅遊），最多 30 字。</p>' +
+        '<div class="row2"><input type="date" id="mNd" min="' + ym + '-01" max="' + ym + '-31" style="flex:0 0 42%"><input type="text" id="mNt" maxlength="30" placeholder="評鑑">' +
+        '<button class="btn" id="mNa" style="flex:0 0 auto">加入</button></div>' +
+        '<div class="chips">' + Object.keys(notes).sort().map(function (d) {
+          return '<span class="chip nt">' + mdw(d) + ' ' + esc(notes[d]) + '<button data-rn="' + d + '" aria-label="移除">×</button></span>';
+        }).join('') + '</div>';
       html += '<div class="foot"><button class="btn" id="cx">取消</button><button class="btn primary" id="ok">儲存</button></div>';
       openModal(html);
       q('cx').onclick = closeModal;
       if (isNew) q('mYm').onchange = function () {
         var v = q('mYm').value; if (!v) return;
-        ym = v; hol = hol.filter(function (h) { return h.slice(0, 7) === ym; }); keep(); draw();
+        ym = v; hol = hol.filter(function (h) { return h.slice(0, 7) === ym; });
+        Object.keys(blocked).forEach(function (d) { if (d.slice(0, 7) !== ym) delete blocked[d]; });
+        Object.keys(notes).forEach(function (d) { if (d.slice(0, 7) !== ym) delete notes[d]; });
+        keep(); draw();
       };
       all('[data-st]', $mbody).forEach(function (b) { b.onclick = function () { keep(); status = b.getAttribute('data-st'); draw(); }; });
       all('[data-rm]', $mbody).forEach(function (b) { b.onclick = function () { keep(); hol = hol.filter(function (h) { return h !== b.getAttribute('data-rm'); }); draw(); }; });
+      all('[data-bc]', $mbody).forEach(function (b) {
+        b.onclick = function () {
+          var id = b.getAttribute('data-bc');
+          if (id === '*') bCats = ['*'];
+          else {
+            bCats = bCats.filter(function (x) { return x !== '*'; });
+            if (bCats.indexOf(id) >= 0) bCats = bCats.filter(function (x) { return x !== id; }); else bCats.push(id);
+            if (!bCats.length) bCats = ['*'];
+          }
+          keep(); draw();
+        };
+      });
+      q('mBa').onclick = function () {
+        var v = q('mBd').value;
+        if (!inMonth(v)) return;
+        keep(); blocked[v] = bCats.slice(); draw();
+      };
+      all('[data-rb]', $mbody).forEach(function (b) { b.onclick = function () { keep(); delete blocked[b.getAttribute('data-rb')]; draw(); }; });
+      q('mNa').onclick = function () {
+        var v = q('mNd').value, t = q('mNt').value.trim();
+        if (!inMonth(v)) return;
+        if (!t) { toast('請填註記內容', true); return; }
+        keep(); notes[v] = t; draw();
+      };
+      all('[data-rn]', $mbody).forEach(function (b) { b.onclick = function () { keep(); delete notes[b.getAttribute('data-rn')]; draw(); }; });
       q('mHa').onclick = function () {
         var v = q('mHd').value;
         if (!v) { toast('請先選日期', true); return; }
@@ -463,8 +642,8 @@
       q('ok').onclick = function () {
         keep();
         if (!dl.slice(0, 10)) { toast('請設定截止日期', true); return; }
-        api('saveMonth', { ym: ym, status: status, deadline: dl, holidays: hol }, false, '儲存中…').then(function (d) {
-          setData(d); closeModal(); S.ym = ym; S.month = null; toast(ymText(ym) + ' 已儲存'); render(); loadMonth(true);
+        api('saveMonth', { ym: ym, status: status, deadline: dl, holidays: hol, blocked: blocked, notes: notes, major: S.major }, false, '儲存中…').then(function (d) {
+          S.ym = ym; takeData(d); closeModal(); toast(ymText(ym) + ' 已儲存'); render();
         }, function () {});
       };
     }
@@ -507,11 +686,11 @@
     openModal(html);
     q('cx').onclick = closeModal;
     q('ok').onclick = function () {
-      api('saveCategory', { id: c ? c.id : '', major: q('cMa').value, minor: q('cMi').value, sort: q('cSo').value, holidayFree: q('cHf').checked }, false, '儲存中…')
-        .then(function (d) { setData(d); closeModal(); toast('分類已儲存'); S.month = null; render(); loadMonth(true); }, function () {});
+      api('saveCategory', Object.assign({ id: c ? c.id : '', major: q('cMa').value, minor: q('cMi').value, sort: q('cSo').value, holidayFree: q('cHf').checked }, view()), false, '儲存中…')
+        .then(function (d) { takeData(d); closeModal(); toast('分類已儲存'); render(); }, function () {});
     };
     if (c) q('del').onclick = function () {
-      api('deleteCategory', { id: c.id }, false, '刪除中…').then(function (d) { setData(d); closeModal(); toast('分類已刪除'); render(); }, function () {});
+      api('deleteCategory', Object.assign({ id: c.id }, view()), false, '刪除中…').then(function (d) { takeData(d); closeModal(); toast('分類已刪除'); render(); }, function () {});
     };
   }
 
@@ -573,12 +752,12 @@
         var parts = f.cat ? f.cat.split('／') : ['', ''];
         var body = { name: f.name, phone: f.phone, role: f.role, major: parts[0], minor: parts[1], sort: f.sort };
         if (u) { body.id = u.id; body.active = self ? true : f.active; }
-        api(u ? 'updateUser' : 'createUser', body, false, '儲存中…').then(function (d) {
-          setData(d); closeModal(); toast('人員已儲存'); S.month = null; render(); loadMonth(true);
+        api(u ? 'updateUser' : 'createUser', Object.assign(body, view()), false, '儲存中…').then(function (d) {
+          takeData(d); closeModal(); toast('人員已儲存'); render();
         }, function () {});
       };
       if (u) q('reset').onclick = function () {
-        api('resetLogin', { id: u.id }, false, '處理中…').then(function (d) { setData(d); closeModal(); toast(u.name + ' 要重新驗證'); render(); }, function () {});
+        api('resetLogin', Object.assign({ id: u.id }, view()), false, '處理中…').then(function (d) { takeData(d); closeModal(); toast(u.name + ' 要重新驗證'); render(); }, function () {});
       };
     }
     draw();
@@ -621,6 +800,6 @@
     if (narrow() !== lastNarrow) { lastNarrow = narrow(); if (S.tab === 'grid' && $modal.classList.contains('hidden')) render(); }
   });
 
-  if (S.token && S.data) { pickMonth(); render(); loadMonth(true); refresh(); }
+  if (S.token && S.data) { pickMonth(); render(); refresh(); }
   else render();
 })();
