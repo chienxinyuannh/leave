@@ -84,7 +84,7 @@
     var c = Object.assign({}, d); delete c.month; delete c.result;
     setData(c);
   }
-  function view() { return { ym: S.ym, major: S.major }; }
+  function view() { return { ym: S.ym, vMajor: S.major }; }
   function q(id) { return document.getElementById(id); }
   function all(sel, root) { return Array.prototype.slice.call((root || $app).querySelectorAll(sel)); }
   function openModal(html) { $mbody.innerHTML = html; $modal.className = 'modal'; $mbody.scrollTop = 0; }
@@ -101,7 +101,8 @@
   function num(n) { return Math.round(n * 10) / 10; }
   function monthState(m) { return m.status !== '開放' ? m.status : (m.locked ? '已截止' : '開放'); }
   function narrow() { return window.innerWidth < 720; }
-  function viewMode() { return S.view || (narrow() && !isAdmin() ? 'cal' : 'table'); }
+  function hasMine() { return !!(S.month && S.month.summary[S.month.meId]); }
+  function viewMode() { return S.view || (narrow() && hasMine() ? 'cal' : 'table'); }
 
   // 剩餘上班人數的顏色
   function remClass(r) {
@@ -171,7 +172,7 @@
 
   function loadMonth(quiet) {
     if (!S.ym) { S.month = null; render(); return Promise.resolve(); }
-    return api('getMonth', { ym: S.ym, major: S.major }, quiet, '讀取中…').then(function (m) {
+    return api('getMonth', { ym: S.ym, vMajor: S.major }, quiet, '讀取中…').then(function (m) {
       S.month = m; render();
     }, function () { if (!quiet) { S.month = null; render(); } });
   }
@@ -255,7 +256,7 @@
       }
     }
     html += '<span class="sp"></span>';
-    html += '<button class="btn sm" id="viewBtn">' + (viewMode() === 'cal' ? '看全員表' : (isAdmin() ? '' : '看我的月曆')) + '</button>';
+    html += '<button class="btn sm" id="viewBtn">' + (viewMode() === 'cal' ? '看全員表' : (hasMine() ? '看我的月曆' : '')) + '</button>';
     html += '</div>';
     if (!m || m.ym !== S.ym) return html + '<div class="center muted">載入中…</div>';
 
@@ -437,7 +438,7 @@
     S.pending++;
     var ym = m.ym;
     S.chain = S.chain.then(function () {
-      return api('setLeave', { userId: uid, date: date, type: type, reason: reason || '', major: S.major }, true).then(function (res) {
+      return api('setLeave', { userId: uid, date: date, type: type, reason: reason || '', vMajor: S.major }, true).then(function (res) {
         S.pending--;
         if (!S.pending && S.ym === ym) { S.month = res; if ($modal.classList.contains('hidden')) render(); }
       }, function (err) {
@@ -642,7 +643,7 @@
       q('ok').onclick = function () {
         keep();
         if (!dl.slice(0, 10)) { toast('請設定截止日期', true); return; }
-        api('saveMonth', { ym: ym, status: status, deadline: dl, holidays: hol, blocked: blocked, notes: notes, major: S.major }, false, '儲存中…').then(function (d) {
+        api('saveMonth', { ym: ym, status: status, deadline: dl, holidays: hol, blocked: blocked, notes: notes, vMajor: S.major }, false, '儲存中…').then(function (d) {
           S.ym = ym; takeData(d); closeModal(); toast(ymText(ym) + ' 已儲存'); render();
         }, function () {});
       };
