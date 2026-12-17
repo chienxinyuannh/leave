@@ -281,8 +281,12 @@
       '<div class="ts">週六日 ' + m.weekendCount + '＋國定假日 ' + m.holidayCount + '</div></div>';
     var s = m.summary[m.meId];
     if (s) {
-      html += '<div class="tile' + (s.days > m.base ? ' over' : '') + '"><div class="tl">我已預</div><div class="tv">' + num(s.days) + ' 天</div>' +
-        '<div class="ts">特休 ' + num(s.special) + '、公假 ' + num(s.official) + ' 天另計' + (s.days > m.base ? '　已超過基準' : '') + '</div></div>';
+      var over = s.remain < 0;
+      html += '<div class="tile' + (over ? ' over' : '') + '"><div class="tl">本月剩餘</div><div class="tv">' +
+        (over ? '超過 ' + num(-s.remain) : num(s.remain)) + ' 天</div>' +
+        '<div class="ts">已預 ' + num(s.days) + ' 天' + (over ? '，超過的扣積休' : '') +
+        (s.special || s.official ? '；特休 ' + num(s.special) + '、公假 ' + num(s.official) + ' 另計' : '') + '</div></div>';
+      if (s.bal) html += balTile(s.bal, s.spNext);
     }
     html += '<div class="tile"><div class="tl">截止時間</div><div class="tv">' + esc(md(m.deadline.slice(0, 10))) + '</div>' +
       '<div class="ts">' + esc(m.deadline.slice(11)) + (m.locked ? '　已截止' : ' 後不能改') + '</div></div>';
@@ -297,6 +301,31 @@
     });
     if (marks.length || blks.length) html += '<div class="notes">' + blks.concat(marks).join('') + '</div>';
     return html;
+  }
+
+  function mdText(d) { return Number(d.slice(5, 7)) + '/' + Number(d.slice(8, 10)); }
+  function ymdText(d) { return d.slice(0, 4) + '/' + mdText(d); }
+  function dayBefore(d) {
+    var t = new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10)) - 86400000);
+    return t.getUTCFullYear() + '-' + ('0' + (t.getUTCMonth() + 1)).slice(-2) + '-' + ('0' + t.getUTCDate()).slice(-2);
+  }
+  function spText(sp) {
+    return num(sp.law) + (sp.carry ? '＋遞延 ' + num(sp.carry) : '') + ' 天，已用 ' + num(sp.used) +
+      '（' + ymdText(sp.start) + '～' + ymdText(dayBefore(sp.end)) + '）';
+  }
+  function balTile(b, next) {
+    var sp = b.sp, html = '';
+    var tv = sp ? num(sp.left) + ' 天' : (b.hireDate ? '尚未有' : '未設定');
+    var ts = sp ? '法定 ' + spText(sp) : (b.hireDate ? '到職未滿 6 個月' : '請洽管理者設定到職日');
+    if (next) ts += '<br>' + mdText(next.start) + ' 起新年度：剩 ' + num(next.left) + ' 天';
+    html += '<div class="tile' + (sp && sp.left <= 0 ? ' low' : '') + '"><div class="tl">特休剩餘</div><div class="tv">' + tv + '</div><div class="ts">' + ts + '</div></div>';
+    html += '<div class="tile' + (b.comp <= 0 ? ' low' : '') + '"><div class="tl">積休剩餘</div><div class="tv">' + (b.set ? num(b.comp) + ' 天' : '未設定') + '</div>' +
+      '<div class="ts">' + (b.set ? esc(ymText(b.from)) + '起算，排休超過基準才扣' : '請洽管理者設定') + '</div></div>';
+    return html;
+  }
+  function balTitle(b) {
+    if (!b) return '';
+    return '特休剩 ' + (b.sp ? num(b.sp.left) : '—') + ' 天、積休剩 ' + (b.set ? num(b.comp) : '—') + ' 天';
   }
 
   function canEditRow(m, uid) { return isAdmin() || (m.canEdit && uid === m.meId); }
@@ -326,7 +355,7 @@
           html += '<td class="c ' + (t ? 'lv t-' + t : dayCls(d)) + (blk ? ' blk' : '') + (edit ? ' edit' : '') + '"' +
             (tip ? ' title="' + esc(tip) + '"' : '') + ' data-u="' + id + '" data-d="' + d.date + '">' + (t || '') + '</td>';
         });
-        html += '<td class="sum' + (s.days > m.base ? ' over' : '') + '"><b>' + num(s.days) + '</b>' +
+        html += '<td class="sum' + (s.days > m.base ? ' over' : '') + '"' + (s.bal ? ' title="' + esc(balTitle(s.bal)) + '"' : '') + '><b>' + num(s.days) + '</b>' +
           (s.special ? '＋特' + num(s.special) : '') + (s.official ? '＋公' + num(s.official) : '') + '</td></tr>';
       });
       html += '<tr class="rm"><td class="nm">剩餘上班</td>';
@@ -390,6 +419,8 @@
     if (!type) return '';
     var g = groupOf(m, uid), d = dayOf(m, date);
     if (g.blocked[date] && !isAdmin()) return '這天是禁休日，不能預假';
+    var bmsg = balCheck(m, uid, date, before, type);
+    if (bmsg) return bmsg;
     if (g.holidayFree && d.off) return '';
     var b = before ? TY[before] : { am: 0, pm: 0 };
     var addAm = TY[type].am && !b.am, addPm = TY[type].pm && !b.pm;
@@ -407,14 +438,48 @@
     return '';
   }
 
+  // 特休、積休會多用掉多少（跟後端同樣算法，只看這個月的變化）
+  function balDelta(m, uid, before, type) {
+    var s = m.summary[uid];
+    var b = before ? TY[before] : { days: 0, sp: 0 }, t = type ? TY[type] : { days: 0, sp: 0 };
+    var reg2 = s.days - b.days + t.days;
+    return { sp: t.sp - b.sp, comp: Math.max(0, reg2 - m.base) - Math.max(0, s.days - m.base) };
+  }
+  // 那一天屬於哪個特休年度（月初那個或月底新年度那個）
+  function spFor(s, date) {
+    return [s.bal && s.bal.sp, s.spNext].filter(function (p) { return p && date >= p.start && date < p.end; })[0] || null;
+  }
+  function balCheck(m, uid, date, before, type) {
+    var s = m.summary[uid];
+    if (!s || !s.bal) return '';
+    var who = uid === m.meId ? '' : personName(m, uid) + '的';
+    var dl = balDelta(m, uid, before, type), b = s.bal;
+    if (dl.sp > 0) {
+      var sp = spFor(s, date);
+      if (sp && sp.left - dl.sp < 0) return who + '特休不夠：這個特休年度剩 ' + num(sp.left) + ' 天';
+      if (!sp && !b.sp && !s.spNext) return who + (b.hireDate ? '到職未滿 6 個月，還沒有特休' : '到職日還沒設定，無法計算特休，請洽管理者');
+      if (!sp && s.spNext && date < s.spNext.start && !b.sp) return who + '到職未滿 6 個月，還沒有特休';
+    }
+    if (dl.comp > 0 && b.comp - dl.comp < 0) return who + '本月排休超過可休基準，超過的要扣積休，但積休只剩 ' + num(b.comp) + ' 天' + (b.set ? '' : '（管理者還沒設定天數）');
+    return '';
+  }
+
   // 畫面先改，背景再存
   function applyLocal(m, uid, date, type, reason) {
     var lv = m.leaves[uid] = m.leaves[uid] || {};
     var rs = m.reasons[uid] = m.reasons[uid] || {};
+    var before = lv[date] || '';
+    var s0 = m.summary[uid];
+    if (s0 && s0.bal) {
+      var dl = balDelta(m, uid, before, type), sp = spFor(s0, date);
+      if (sp) { sp.used += dl.sp; sp.left -= dl.sp; }
+      s0.bal.comp -= dl.comp; s0.bal.compUsed += dl.comp;
+    }
     if (type) lv[date] = type; else delete lv[date];
     if (reason) rs[date] = reason; else delete rs[date];
-    var s = { days: 0, special: 0, official: 0 };
+    var s = { days: 0, special: 0, official: 0, bal: s0 ? s0.bal : undefined, spNext: s0 ? s0.spNext : undefined };
     Object.keys(lv).forEach(function (d) { var t = TY[lv[d]]; s.days += t.days; s.special += t.sp; s.official += t.of; });
+    s.remain = m.base - s.days;
     m.summary[uid] = s;
     var g = groupOf(m, uid), am = 0, pm = 0;
     g.members.forEach(function (id) {
@@ -699,12 +764,15 @@
   function viewUsers() {
     var users = S.data.users;
     var html = '<div class="sechead"><div class="group">人員（啟用 ' + users.filter(function (u) { return u.active; }).length + '）</div>' +
-      '<button class="btn primary sm" id="addUser">新增人員</button></div>';
-    html += '<div class="tblwrap"><table class="tbl"><thead><tr><th>姓名</th><th>分類</th><th>權限</th><th>手機</th><th></th></tr></thead><tbody>';
+      '<span><button class="btn sm" id="impHire">匯入到職日</button> <button class="btn primary sm" id="addUser">新增人員</button></span></div>';
+    html += '<div class="tblwrap"><table class="tbl"><thead><tr><th>姓名</th><th>分類</th><th>權限</th><th>手機</th><th>到職日</th><th>特休剩</th><th>積休剩</th><th></th></tr></thead><tbody>';
     users.forEach(function (u) {
       html += '<tr class="' + (u.active ? '' : 'dim') + '"><td>' + esc(u.name) + (u.active ? '' : '（停用）') + '</td>' +
         '<td>' + (u.major ? esc(u.major) + '／' + esc(u.minor) : '<span class="muted">未設定</span>') + '</td>' +
         '<td>' + esc(u.role) + '</td><td>' + esc(u.phone) + '</td>' +
+        '<td>' + (u.hireDate ? esc(u.hireDate.replace(/-/g, '/')) : (u.major ? '<span class="muted">未設定</span>' : '')) + '</td>' +
+        '<td class="' + (u.bal.sp && u.bal.sp.left <= 0 ? 'neg' : '') + '">' + (u.bal.sp ? num(u.bal.sp.left) : (u.major ? '—' : '')) + '</td>' +
+        '<td class="' + (u.bal.set && u.bal.comp <= 0 ? 'neg' : '') + '">' + (u.bal.set ? num(u.bal.comp) : (u.major ? '<span class="muted">未設定</span>' : '')) + '</td>' +
         '<td style="text-align:right"><button class="btn sm" data-user="' + u.id + '">編輯</button></td></tr>';
     });
     html += '</tbody></table></div><p class="hint">人員用「姓名＋手機」驗證。管理者可以不設分類（不會出現在預假表上）。</p>';
@@ -713,6 +781,7 @@
 
   function bindUsers() {
     q('addUser').onclick = function () { openUser(null); };
+    q('impHire').onclick = openImport;
     all('[data-user]').forEach(function (b) {
       b.onclick = function () { openUser(S.data.users.filter(function (u) { return u.id === b.getAttribute('data-user'); })[0]); };
     });
@@ -722,10 +791,13 @@
     var self = !!(u && u.id === S.data.user.id);
     var f = {
       name: u ? u.name : '', phone: u ? u.phone : '', sort: u ? u.sort : '', role: u ? u.role : '人員',
-      cat: u && u.major ? u.major + '／' + u.minor : '', active: u ? u.active : true
+      cat: u && u.major ? u.major + '／' + u.minor : '', active: u ? u.active : true,
+      balFrom: u ? u.balFrom : '', compSet: u ? u.compSet : '', hireDate: u ? u.hireDate : '',
+      carryDays: u && u.bal && u.bal.sp && u.carryFrom === u.bal.sp.start ? u.carryDays : ''
     };
     function keep() {
       f.name = q('uNm').value; f.phone = q('uPh').value; f.sort = q('uSo').value; f.cat = q('uCat').value;
+      f.balFrom = q('uBf').value; f.compSet = q('uCp').value; f.hireDate = q('uHd').value; f.carryDays = q('uCy').value;
       if (q('uAc')) f.active = q('uAc').checked;
     }
     function draw() {
@@ -738,7 +810,15 @@
           return '<button class="choice' + (f.role === r ? ' on' : '') + '" data-role="' + r + '"' + (self ? ' disabled' : '') + '>' + r + '<small>' +
             (r === '人員' ? '只能預自己的假' : '可代預、改設定') + '</small></button>';
         }).join('') + '</div>' +
-        '<label>排序<span class="opt">同分類內，數字小的排前面</span></label><input type="number" id="uSo" value="' + esc(f.sort) + '">';
+        '<label>排序<span class="opt">同分類內，數字小的排前面</span></label><input type="number" id="uSo" value="' + esc(f.sort) + '">' +
+        '<div class="sec">特休（週年制）</div><p class="hint">依到職日自動算特休年度與勞基法天數；預特休扣當年度天數，週年一到換新年度。</p>' +
+        '<div class="row2"><div><label>到職日</label><input type="date" id="uHd" value="' + esc(f.hireDate) + '"></div>' +
+        '<div><label>遞延天數<span class="opt">只算在目前年度</span></label><input type="number" id="uCy" step="0.5" min="0" value="' + esc(f.carryDays) + '"></div></div>' +
+        (u && u.bal && u.bal.sp ? '<p class="hint">目前年度：法定 ' + spText(u.bal.sp) + '，剩 ' + num(u.bal.sp.left) + ' 天。</p>' : '') +
+        '<div class="sec">積休</div><p class="hint">填「起算月份」當時的積休剩餘。之後每月排休超過可休基準的部分扣積休。</p>' +
+        '<div class="row2"><div><label>起算月份</label><input type="month" id="uBf" value="' + esc(f.balFrom) + '"></div>' +
+        '<div><label>積休剩餘</label><input type="number" id="uCp" step="0.5" min="0" value="' + esc(f.compSet) + '"></div></div>' +
+        (u && u.bal && u.bal.set ? '<p class="hint">目前剩 ' + num(u.bal.comp) + ' 天（已用 ' + num(u.bal.compUsed) + '）。</p>' : '');
       if (u && !self) html += '<label class="check"><input type="checkbox" id="uAc"' + (f.active ? ' checked' : '') + '>啟用（離職請取消勾選，預假紀錄會保留）</label>';
       html += '<div class="foot">' + (u ? '<button class="btn" id="reset">重設驗證</button>' : '') +
         '<button class="btn" id="cx">取消</button><button class="btn primary" id="ok">儲存</button></div>';
@@ -751,7 +831,8 @@
       q('ok').onclick = function () {
         keep();
         var parts = f.cat ? f.cat.split('／') : ['', ''];
-        var body = { name: f.name, phone: f.phone, role: f.role, major: parts[0], minor: parts[1], sort: f.sort };
+        var body = { name: f.name, phone: f.phone, role: f.role, major: parts[0], minor: parts[1], sort: f.sort,
+          balFrom: f.balFrom, compSet: f.compSet, hireDate: f.hireDate, carryDays: f.carryDays };
         if (u) { body.id = u.id; body.active = self ? true : f.active; }
         api(u ? 'updateUser' : 'createUser', Object.assign(body, view()), false, '儲存中…').then(function (d) {
           takeData(d); closeModal(); toast('人員已儲存'); render();
@@ -762,6 +843,28 @@
       };
     }
     draw();
+  }
+
+  function openImport() {
+    openModal('<h2>匯入到職日</h2><p class="hint">一行一人：姓名、到職日（中間用空白、逗號或 Tab 分開都可以），例如「王小明 2020/3/1」。依姓名比對，名單上沒有的人會略過。</p>' +
+      '<textarea id="impTx" rows="10" style="width:100%;font-family:var(--font-mono, monospace)"></textarea>' +
+      '<div class="foot"><button class="btn" id="cx">取消</button><button class="btn primary" id="ok">匯入</button></div>');
+    q('cx').onclick = closeModal;
+    q('ok').onclick = function () {
+      var rows = q('impTx').value.split(/\r?\n/).map(function (l) {
+        var p = l.trim().split(/[\s,，\t]+/);
+        return p.length >= 2 ? { name: p[0], hireDate: p[p.length - 1] } : null;
+      }).filter(Boolean);
+      if (!rows.length) { toast('沒有可匯入的資料', true); return; }
+      api('importHire', Object.assign({ rows: rows }, view()), false, '匯入中…').then(function (d) {
+        var r = d.result; takeData(d); render();
+        openModal('<h2>匯入結果</h2><p>更新 ' + r.ok.length + ' 人' + (r.ok.length ? '：' + esc(r.ok.join('、')) : '') + '</p>' +
+          (r.miss.length ? '<p class="muted">名單上沒有（略過）：' + esc(r.miss.join('、')) + '</p>' : '') +
+          (r.bad.length ? '<p class="alertbox bad">日期看不懂：' + esc(r.bad.join('、')) + '</p>' : '') +
+          '<div class="foot"><button class="btn primary" id="cx">好</button></div>');
+        q('cx').onclick = closeModal;
+      }, function () {});
+    };
   }
 
   // ===== 紀錄（管理者） =====
