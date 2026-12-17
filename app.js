@@ -309,15 +309,15 @@
     var t = new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10)) - 86400000);
     return t.getUTCFullYear() + '-' + ('0' + (t.getUTCMonth() + 1)).slice(-2) + '-' + ('0' + t.getUTCDate()).slice(-2);
   }
+  // 「用到 2027/2/28；2027/3/1 起給 15 天」
   function spText(sp) {
-    return num(sp.law) + (sp.carry ? '＋遞延 ' + num(sp.carry) : '') + ' 天，已用 ' + num(sp.used) +
-      '（' + ymdText(sp.start) + '～' + ymdText(dayBefore(sp.end)) + '）';
+    return (sp.cash ? '已換錢 ' + num(sp.cash) + ' 天；' : '') + '用到 ' + ymdText(dayBefore(sp.end)) + '；' + ymdText(sp.end) + ' 起給 ' + num(sp.next) + ' 天';
   }
   function balTile(b, next) {
     var sp = b.sp, html = '';
     var tv = sp ? num(sp.left) + ' 天' : (b.hireDate ? '尚未有' : '未設定');
-    var ts = sp ? '法定 ' + spText(sp) : (b.hireDate ? '到職未滿 6 個月' : '請洽管理者設定到職日');
-    if (next) ts += '<br>' + mdText(next.start) + ' 起新年度：剩 ' + num(next.left) + ' 天';
+    var ts = sp ? spText(sp) : (b.hireDate ? '到職未滿 6 個月' : '請洽管理者設定到職日');
+    if (next) ts = (sp ? '用到 ' + ymdText(dayBefore(sp.end)) + '；' : '') + ymdText(next.start) + ' 起給 ' + num(next.law) + ' 天，扣掉已預剩 ' + num(next.left) + ' 天';
     html += '<div class="tile' + (sp && sp.left <= 0 ? ' low' : '') + '"><div class="tl">特休剩餘</div><div class="tv">' + tv + '</div><div class="ts">' + ts + '</div></div>';
     html += '<div class="tile' + (b.comp <= 0 ? ' low' : '') + '"><div class="tl">積休剩餘</div><div class="tv">' + (b.set ? num(b.comp) + ' 天' : '未設定') + '</div>' +
       '<div class="ts">' + (b.set ? esc(ymText(b.from)) + '起算，排休超過基準才扣' : '請洽管理者設定') + '</div></div>';
@@ -793,11 +793,11 @@
       name: u ? u.name : '', phone: u ? u.phone : '', sort: u ? u.sort : '', role: u ? u.role : '人員',
       cat: u && u.major ? u.major + '／' + u.minor : '', active: u ? u.active : true,
       balFrom: u ? u.balFrom : '', compSet: u ? u.compSet : '', hireDate: u ? u.hireDate : '',
-      carryDays: u && u.bal && u.bal.sp && u.carryFrom === u.bal.sp.start ? u.carryDays : ''
+      spLeft: u && u.bal && u.bal.sp ? String(u.bal.sp.left) : ''
     };
     function keep() {
       f.name = q('uNm').value; f.phone = q('uPh').value; f.sort = q('uSo').value; f.cat = q('uCat').value;
-      f.balFrom = q('uBf').value; f.compSet = q('uCp').value; f.hireDate = q('uHd').value; f.carryDays = q('uCy').value;
+      f.balFrom = q('uBf').value; f.compSet = q('uCp').value; f.hireDate = q('uHd').value; f.spLeft = q('uSl').value;
       if (q('uAc')) f.active = q('uAc').checked;
     }
     function draw() {
@@ -811,10 +811,16 @@
             (r === '人員' ? '只能預自己的假' : '可代預、改設定') + '</small></button>';
         }).join('') + '</div>' +
         '<label>排序<span class="opt">同分類內，數字小的排前面</span></label><input type="number" id="uSo" value="' + esc(f.sort) + '">' +
-        '<div class="sec">特休（週年制）</div><p class="hint">依到職日自動算特休年度與勞基法天數；預特休扣當年度天數，週年一到換新年度。</p>' +
+        '<div class="sec">特休（週年制）</div><p class="hint">填到職日後，「目前剩餘」改成他現在實際剩幾天（系統上線前已休的、遞延的都算進去）。之後預特休就扣這個數字，到了到職月週年那天，系統自動給新年度的法定天數。</p>' +
         '<div class="row2"><div><label>到職日</label><input type="date" id="uHd" value="' + esc(f.hireDate) + '"></div>' +
-        '<div><label>遞延天數<span class="opt">只算在目前年度</span></label><input type="number" id="uCy" step="0.5" min="0" value="' + esc(f.carryDays) + '"></div></div>' +
-        (u && u.bal && u.bal.sp ? '<p class="hint">目前年度：法定 ' + spText(u.bal.sp) + '，剩 ' + num(u.bal.sp.left) + ' 天。</p>' : '') +
+        '<div><label>目前剩餘<span class="opt">本年度</span></label><input type="number" id="uSl" step="0.5" min="0" value="' + esc(f.spLeft) + '" placeholder="空白＝法定天數"></div></div>' +
+        (u && u.bal && u.bal.sp ? '<p class="hint">本年度 ' + ymdText(u.bal.sp.start) + '～' + ymdText(dayBefore(u.bal.sp.end)) + '：法定 ' + num(u.bal.sp.law) +
+          ' 天，系統裡已預 ' + num(u.bal.sp.used) + ' 天' + (u.bal.sp.cash ? '、換錢 ' + num(u.bal.sp.cash) + ' 天' : '') + '。' + ymdText(u.bal.sp.end) + ' 起給 ' + num(u.bal.sp.next) + ' 天。</p>' : '') +
+        (u && u.hireDate ? '<div class="cashhead"><b>特休換錢</b><button class="btn sm" id="cashAdd">登記換錢</button></div>' +
+          (u.cash.length ? '<ul class="plain">' + u.cash.map(function (c) {
+            return '<li>' + esc(ymdText(c.date)) + '　換 ' + num(Number(c.days)) + ' 天' + (c.note ? '　<span class="muted">' + esc(c.note) + '</span>' : '') +
+              '<button class="link" data-cashdel="' + c.id + '" style="float:right">刪除</button></li>';
+          }).join('') + '</ul>' : '<p class="hint">沒有換錢紀錄</p>') : '') +
         '<div class="sec">積休</div><p class="hint">填「起算月份」當時的積休剩餘。之後每月排休超過可休基準的部分扣積休。</p>' +
         '<div class="row2"><div><label>起算月份</label><input type="month" id="uBf" value="' + esc(f.balFrom) + '"></div>' +
         '<div><label>積休剩餘</label><input type="number" id="uCp" step="0.5" min="0" value="' + esc(f.compSet) + '"></div></div>' +
@@ -832,17 +838,46 @@
         keep();
         var parts = f.cat ? f.cat.split('／') : ['', ''];
         var body = { name: f.name, phone: f.phone, role: f.role, major: parts[0], minor: parts[1], sort: f.sort,
-          balFrom: f.balFrom, compSet: f.compSet, hireDate: f.hireDate, carryDays: f.carryDays };
+          balFrom: f.balFrom, compSet: f.compSet, hireDate: f.hireDate, spLeft: f.spLeft };
         if (u) { body.id = u.id; body.active = self ? true : f.active; }
         api(u ? 'updateUser' : 'createUser', Object.assign(body, view()), false, '儲存中…').then(function (d) {
           takeData(d); closeModal(); toast('人員已儲存'); render();
         }, function () {});
       };
+      if (q('cashAdd')) q('cashAdd').onclick = function () { openCash(u); };
+      all('[data-cashdel]', $mbody).forEach(function (bt) {
+        bt.onclick = function () {
+          if (!window.confirm('刪除這筆換錢紀錄？天數會加回去。')) return;
+          api('cancelCash', Object.assign({ id: bt.getAttribute('data-cashdel') }, view()), false, '處理中…').then(function (d) {
+            takeData(d); toast('已刪除，天數加回');
+            openUser(S.data.users.filter(function (x) { return x.id === u.id; })[0]);
+          }, function () {});
+        };
+      });
       if (u) q('reset').onclick = function () {
         api('resetLogin', Object.assign({ id: u.id }, view()), false, '處理中…').then(function (d) { takeData(d); closeModal(); toast(u.name + ' 要重新驗證'); render(); }, function () {});
       };
     }
     draw();
+  }
+
+  function openCash(u) {
+    var sp = u.bal && u.bal.sp;
+    openModal('<h2>特休換錢　' + esc(u.name) + '</h2>' +
+      (sp ? '<p class="hint">本年度（' + ymdText(sp.start) + '～' + ymdText(dayBefore(sp.end)) + '）剩 ' + num(sp.left) + ' 天。換錢從「日期」所屬的特休年度扣。</p>' : '') +
+      '<div class="row2"><div><label>日期</label><input type="date" id="cxDt" value="' + esc(S.data.today) + '"></div>' +
+      '<div><label>換錢天數</label><input type="number" id="cxDy" step="0.5" min="0.5"></div></div>' +
+      '<label>備註<span class="opt">選填，例如發放月份</span></label><input type="text" id="cxNt" maxlength="50">' +
+      '<div class="foot"><button class="btn" id="cx">取消</button><button class="btn primary" id="ok">登記</button></div>');
+    q('cx').onclick = function () { openUser(u); };
+    q('ok').onclick = function () {
+      var days = q('cxDy').value;
+      if (!days) { toast('請填換錢天數', true); return; }
+      api('cashSp', Object.assign({ userId: u.id, date: q('cxDt').value, days: days, note: q('cxNt').value }, view()), false, '登記中…').then(function (d) {
+        takeData(d); toast(u.name + ' 特休換錢 ' + days + ' 天');
+        openUser(S.data.users.filter(function (x) { return x.id === u.id; })[0]);
+      }, function () {});
+    };
   }
 
   function openImport() {
